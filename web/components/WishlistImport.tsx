@@ -14,6 +14,7 @@ function summarise(r: Result): string {
   if (r.already_watching) parts.push(`${r.already_watching} already on your watchlist.`);
   if (r.not_found) parts.push(`${r.not_found} could not be matched to a priced game.`);
   if (r.failed) parts.push(`${r.failed} failed to look up; import again to retry them.`);
+  if (r.postponed) parts.push(`${r.postponed} are waiting because the price service is limiting requests; import again in a minute to add them.`);
   if (r.skipped_over_limit) parts.push(`${r.skipped_over_limit} more were over the per-import limit; import again to continue.`);
   if (r.added) parts.push("Prices and forecasts fill in over the next minute or two.");
   return parts.join(" ");

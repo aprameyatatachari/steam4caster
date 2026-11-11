@@ -204,6 +204,7 @@ export type WishlistImport = {
   already_watching: number;
   not_found: number;
   failed: number;
+  postponed?: number;
   skipped_over_limit: number;
 };
 

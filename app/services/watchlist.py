@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,6 +24,7 @@ from app.providers.pricing.base import (
     ProviderError,
     ProviderGame,
     ProviderGameInfo,
+    ProviderRateLimited,
     ProviderUnavailable,
 )
 from app.providers.steam import SteamProfileNotFound, SteamUnavailable
@@ -37,6 +39,35 @@ logger = get_logger(__name__)
 SUMMARY_HORIZONS = (7, 30, 90)
 LIKELY_SALE_PROBABILITY = 0.6
 _UNSET: Any = object()
+
+# Wishlist import: provider lookups in flight at once, and how long everyone pauses
+# after a rate limit when the provider does not say (grows with each repeat).
+IMPORT_LOOKUP_CONCURRENCY = 3
+IMPORT_RATE_LIMIT_PAUSE_SECONDS = 5.0
+
+
+class _LookupPacer:
+    """One pause shared by every concurrent lookup of an import. When any lookup is
+    rate limited, all of them wait it out, instead of each retrying into the limit."""
+
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
+        self._resume_at = 0.0
+        self._pauses = 0
+
+    def rate_limited(self, retry_after: float | None) -> None:
+        self._pauses += 1
+        pause = retry_after or IMPORT_RATE_LIMIT_PAUSE_SECONDS * self._pauses
+        self._resume_at = max(self._resume_at, time.monotonic() + pause)
+
+    async def ready(self) -> bool:
+        """Wait out any pause. False when the pause or the budget runs past the deadline."""
+        delay = self._resume_at - time.monotonic()
+        if delay > 0:
+            if time.monotonic() + delay >= self.deadline:
+                return False
+            await asyncio.sleep(delay)
+        return time.monotonic() < self.deadline
 
 
 @dataclass
@@ -221,25 +252,43 @@ class WatchlistService:
         }
 
         provider = self.container.price_provider
-        gate = asyncio.Semaphore(5)  # a few lookups at a time, well inside provider limits
+        gate = asyncio.Semaphore(IMPORT_LOOKUP_CONCURRENCY)
+        pacer = _LookupPacer(
+            time.monotonic() + self.container.settings.wishlist_import_budget_seconds
+        )
 
         async def resolve(
             app_id: int,
-        ) -> tuple[int, ProviderGame | None, ProviderGameInfo | None, bool]:
+        ) -> tuple[int, ProviderGame | None, ProviderGameInfo | None, str | None]:
+            """The lookup, plus why it has no game: "failed" or "postponed"."""
             async with gate:
-                try:
-                    found = await provider.lookup_game(steam_app_id=app_id)
-                    info = await provider.get_game_info(found.provider_id) if found else None
-                    return app_id, found, info, False
-                except ProviderError:
-                    return app_id, None, None, True
+                while await pacer.ready():
+                    try:
+                        found = await provider.lookup_game(steam_app_id=app_id)
+                    except ProviderRateLimited as exc:
+                        pacer.rate_limited(exc.retry_after)
+                        continue
+                    except ProviderError:
+                        return app_id, None, None, "failed"
+                    info = None
+                    if found is not None:
+                        # Details are optional here: the background job fills them in.
+                        try:
+                            info = await provider.get_game_info(found.provider_id)
+                        except ProviderRateLimited as exc:
+                            pacer.rate_limited(exc.retry_after)
+                        except ProviderError:
+                            pass
+                    return app_id, found, info, None
+                return app_id, None, None, "postponed"
 
         resolved = await asyncio.gather(*(resolve(a) for a in selected if a not in known))
-        not_found = failed = 0
-        for app_id, found, info, errored in resolved:
+        not_found = failed = postponed = 0
+        for app_id, found, info, problem in resolved:
             if found is None:
-                failed += int(errored)
-                not_found += int(not errored)
+                failed += int(problem == "failed")
+                postponed += int(problem == "postponed")
+                not_found += int(problem is None)
                 continue
             (game,) = await games_repo.upsert_provider_games(self.session, [found])
             if info is not None:
@@ -299,6 +348,7 @@ class WatchlistService:
             "already_watching": already,
             "not_found": not_found,
             "failed": failed,
+            "postponed": postponed,
             "skipped_over_limit": max(0, len(dict.fromkeys(app_ids)) - limit),
         }
 

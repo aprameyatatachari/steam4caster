@@ -83,6 +83,11 @@ class WishlistImportOut(ApiModel):
     already_watching: int
     not_found: int = Field(description="Wishlist items the price provider does not know.")
     failed: int = Field(description="Items skipped because the price provider errored.")
+    postponed: int = Field(
+        default=0,
+        description="Items not looked up because the price provider is limiting requests; "
+        "importing again in a minute adds them.",
+    )
     skipped_over_limit: int = Field(description="Items beyond the per-import limit.")
 
 

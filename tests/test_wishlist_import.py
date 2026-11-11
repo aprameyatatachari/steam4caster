@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import time
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
@@ -8,6 +10,7 @@ import respx
 
 from app.core.container import Container, RecordingDispatcher
 from app.forecasting.calendar import next_fests, seasonal_windows
+from app.providers.pricing.base import ProviderRateLimited, ProviderUnavailable
 from app.providers.steam import (
     StaticSteamProvider,
     SteamCommunityProvider,
@@ -153,6 +156,98 @@ async def test_import_respects_the_per_import_limit(
         )
     ).json()
     assert (body["added"], body["skipped_over_limit"]) == (1, 2)
+
+
+class _RateLimitedProvider:
+    """Wraps the real test provider; the first ``limited`` lookups (or every one, with
+    ``limited=None``) and every info call when ``info_fails`` are rate limited."""
+
+    def __init__(
+        self,
+        inner: Any,
+        *,
+        limited: int | None,
+        retry_after: float,
+        info_fails: bool = False,
+    ) -> None:
+        self._inner = inner
+        self._limited = limited
+        self._retry_after = retry_after
+        self._info_fails = info_fails
+        self.lookups = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def lookup_game(self, **kwargs: Any) -> Any:
+        self.lookups += 1
+        if self._limited is None or self.lookups <= self._limited:
+            raise ProviderRateLimited(self._retry_after)
+        return await self._inner.lookup_game(**kwargs)
+
+    async def get_game_info(self, provider_id: str) -> Any:
+        if self._info_fails:
+            raise ProviderUnavailable("down")
+        return await self._inner.get_game_info(provider_id)
+
+
+async def test_import_waits_out_a_rate_limit_and_adds_everything(
+    client: httpx.AsyncClient,
+    auth: dict[str, str],
+    container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container.steam = StaticSteamProvider({STEAM_ID: [900003, 900006, 900004]})
+    wrapped = _RateLimitedProvider(container.price_provider, limited=2, retry_after=0.01)
+    monkeypatch.setattr(container, "price_provider", wrapped)
+    body = (
+        await client.post(
+            "/api/v1/watchlist/import/steam", json={"profile": STEAM_ID}, headers=auth
+        )
+    ).json()
+    assert (body["added"], body["failed"], body["postponed"]) == (3, 0, 0)
+    assert wrapped.lookups == 5  # two refusals, then each game once
+
+
+async def test_import_postpones_games_when_the_provider_asks_for_a_long_wait(
+    client: httpx.AsyncClient,
+    auth: dict[str, str],
+    container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container.steam = StaticSteamProvider({STEAM_ID: [900003, 900006, 900004]})
+    wrapped = _RateLimitedProvider(container.price_provider, limited=None, retry_after=600)
+    monkeypatch.setattr(container, "price_provider", wrapped)
+    started = time.monotonic()
+    body = (
+        await client.post(
+            "/api/v1/watchlist/import/steam", json={"profile": STEAM_ID}, headers=auth
+        )
+    ).json()
+    # A wait longer than the request budget is not slept through: the games are
+    # reported as postponed straight away, and the provider is not hammered.
+    assert time.monotonic() - started < 5
+    assert (body["added"], body["failed"], body["postponed"]) == (0, 0, 3)
+    assert wrapped.lookups <= 3
+
+
+async def test_import_keeps_games_whose_details_could_not_be_fetched(
+    client: httpx.AsyncClient,
+    auth: dict[str, str],
+    container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container.steam = StaticSteamProvider({STEAM_ID: [900003, 900006]})
+    wrapped = _RateLimitedProvider(
+        container.price_provider, limited=0, retry_after=0, info_fails=True
+    )
+    monkeypatch.setattr(container, "price_provider", wrapped)
+    body = (
+        await client.post(
+            "/api/v1/watchlist/import/steam", json={"profile": STEAM_ID}, headers=auth
+        )
+    ).json()
+    assert (body["added"], body["failed"]) == (2, 0)
 
 
 # --- sale calendar ----------------------------------------------------------------

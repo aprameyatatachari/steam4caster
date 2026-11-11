@@ -155,6 +155,9 @@ class Settings(BaseSettings):
     best_deals_min_discount_pct: int = 50
     # Most wishlist games added per import, taken in the owner's ranked order.
     wishlist_import_max: int = 100
+    # Lookups stop starting after this many seconds of an import (Vercel ends requests
+    # at 60 s); games not reached are reported so the owner can import again.
+    wishlist_import_budget_seconds: float = 35.0
 
     # --- schedules ---------------------------------------------------------
     schedule_price_refresh_minutes: int = 180
