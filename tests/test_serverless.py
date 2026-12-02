@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +11,7 @@ import httpx
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
+from app.core.activity import ACTIVITY_KEY, ActivityTracker
 from app.core.container import Container
 from app.models import Forecast
 from app.tasks import queue
@@ -62,11 +64,50 @@ async def test_tick_claims_each_due_job_once(
     client: httpx.AsyncClient, container: Container
 ) -> None:
     enable_scheduler(container)
+    await client.get("/api/v1/public/calibration")  # someone is on the site
     first = (await client.post("/internal/jobs/tick", headers=AUTH)).json()["due"]
     assert {"dispatch_outbox", "refresh_watched_prices", "backfill_pending"} <= set(first)
     assert "train_if_due" not in first  # no model training on serverless hosts
     again = (await client.post("/internal/jobs/tick", headers=AUTH)).json()["due"]
     assert again == []
+
+
+async def test_tick_does_nothing_while_nobody_is_on_the_site(
+    client: httpx.AsyncClient, container: Container
+) -> None:
+    enable_scheduler(container)
+    # Monitors, docs, scanners and the scheduler itself are not visitors.
+    await client.get("/health/live")
+    await client.get("/openapi.json")
+    await client.get("/wp-login.php")
+    await client.post("/internal/jobs/drain", headers=AUTH)
+    idle = (await client.post("/internal/jobs/tick", headers=AUTH)).json()
+    assert idle == {"due": [], "active": False}
+    assert await container.kv.get(ACTIVITY_KEY) is None
+
+    await client.get("/api/v1/public/calibration")
+    busy = (await client.post("/internal/jobs/tick", headers=AUTH)).json()
+    assert busy["active"] is True and "refresh_watched_prices" in busy["due"]
+    # Nothing was claimed while idle, so the jobs ran as soon as someone arrived.
+
+    container.settings.scheduler_requires_visitors = False
+    await container.kv.delete(ACTIVITY_KEY)
+    assert (await client.post("/internal/jobs/tick", headers=AUTH)).json()["active"] is True
+
+
+async def test_activity_expires_and_is_written_at_most_once_a_minute(
+    container: Container,
+) -> None:
+    tracker = ActivityTracker(container.kv, window_seconds=1)
+    await tracker.touch()
+    assert await tracker.is_active()
+    await container.kv.delete(ACTIVITY_KEY)
+    await tracker.touch()  # within a minute of the last write: skipped
+    assert not await tracker.is_active()
+    fresh = ActivityTracker(container.kv, window_seconds=1)
+    await fresh.touch()
+    await asyncio.sleep(1.1)
+    assert not await fresh.is_active()  # the window has passed
 
 
 def test_daily_and_interval_schedules() -> None:

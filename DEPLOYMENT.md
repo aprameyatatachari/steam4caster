@@ -29,6 +29,15 @@ so there is no Celery worker or Beat here. Instead:
   41-52 s with a 40 s budget, which is why the budget is 20.
 - The calls carry `Authorization: Bearer <CRON_SECRET>`. Without `CRON_SECRET` the
   routes do not exist.
+- **Only while someone is on the site.** Every visitor request to the API refreshes the
+  Redis key `activity:last_seen`, which expires after 20 minutes
+  (`ACTIVITY_WINDOW_MINUTES`). With the key gone the Worker skips the run. It checks
+  the key through Upstash's REST API, so an idle site never starts a function; the
+  first visitor after a quiet spell brings background work back within 10 minutes,
+  and daily jobs missed while idle run then. Health checks, docs, unknown paths and
+  the scheduler's own calls do not count as visits. Set
+  `SCHEDULER_REQUIRES_VISITORS=false` to run on every trigger again (needed if alerts
+  must go out while nobody is using the site).
 
 The Worker does no work itself: Cloudflare Workers cannot run pandas, LightGBM or a
 Postgres driver. It is only the clock.
@@ -99,10 +108,15 @@ Set `API_URL` in `cron/wrangler.toml` to the API's address, then:
 cd cron
 npx wrangler login
 npx wrangler secret put CRON_SECRET
+npx wrangler secret put UPSTASH_REDIS_REST_URL
+npx wrangler secret put UPSTASH_REDIS_REST_TOKEN
 npx wrangler deploy
 ```
 
-`CRON_SECRET` must be the same value as in `.env.vercel`. Watch runs with
+`CRON_SECRET` must be the same value as in `.env.vercel`. The two Upstash values are on
+the database's page at upstash.com (REST API section). Without them the Worker still
+works, but asks the backend whether anyone is around, which starts a function every
+10 minutes. Watch runs with
 `npx wrangler tail`; each run logs which jobs were due and how much queued work was
 drained.
 
@@ -120,5 +134,6 @@ database ever moves, move the function region with it.
 | Vercel function duration | 60 s | job calls start no new work after 20 s and resume next call |
 | Vercel function bundle | 500 MB | the backend's dependencies are about 400 MB on Linux; adding a large library could break deploys |
 | Cloudflare free Worker | 50 sub-requests per run | a run makes at most ~22 |
-| Neon free compute | suspends when idle | the 10-minute cron leaves gaps for it to sleep |
+| Vercel Hobby active CPU | about 4 h a month | the cron only wakes the backend while people use the site; running it around the clock used about 14 min a day |
+| Neon free compute | suspends when idle | the 10-minute cron leaves gaps for it to sleep, and an idle site does not wake it at all |
 | IsThereAnyDeal | rate limited | the deals list falls back to the last good copy for 24 h |

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.core.activity import ActivityTracker
 from app.core.config import ConfigurationError, Settings
 from app.core.kv import KeyValueStore, MemoryKV, RedisKV, ResilientKV
 from app.core.logging import get_logger
@@ -60,6 +61,13 @@ class Container:
     tasks: TaskDispatcher
     steam: SteamProfileProvider
     _closed: bool = field(default=False, repr=False)
+    _activity: ActivityTracker | None = field(default=None, repr=False)
+
+    @property
+    def activity(self) -> ActivityTracker:
+        if self._activity is None:
+            self._activity = ActivityTracker(self.kv, self.settings.activity_window_minutes * 60)
+        return self._activity
 
     @property
     def policy_config(self) -> PolicyConfig:

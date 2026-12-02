@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     job_queue: Literal["celery", "kv"] = "celery"
     # Bearer token the external scheduler must present. Unset disables /internal/jobs.
     cron_secret: SecretStr | None = None
+    # The scheduler only runs background work while someone has used the site within
+    # this many minutes (see app.core.activity). Off: it runs on every trigger.
+    scheduler_requires_visitors: bool = True
+    activity_window_minutes: int = 20
     # No new job starts after this many seconds of a /internal/jobs call. One job (a
     # game's first history download) can itself take ~30 s, so on a 60 s host this must
     # leave that much room: 20 + 30 + cold start stays under the limit.

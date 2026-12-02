@@ -45,6 +45,23 @@ _ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
 }
 
 
+# Requests that do not mean a person is using the site: the scheduler, monitors, docs.
+_NOT_VISITS = ("/internal/", "/health", "/metrics", "/docs", "/redoc", "/openapi.json")
+
+
+async def _record_visit(request: Request) -> None:
+    """Mark the site as in use, so the scheduler keeps background work running."""
+    if (
+        request.method == "OPTIONS"
+        or request.scope.get("route") is None  # unknown paths: scanners, not visitors
+        or request.url.path.startswith(_NOT_VISITS)
+    ):
+        return
+    container = getattr(request.app.state, "container", None)
+    if container is not None:
+        await container.activity.touch()
+
+
 def create_app(settings: Settings | None = None, container: Container | None = None) -> FastAPI:
     settings = settings or (container.settings if container else get_settings())
     configure_logging(settings.log_level, settings.log_json)
@@ -110,6 +127,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         try:
             response = await call_next(request)
             status_code = response.status_code
+            await _record_visit(request)
             # Serverless: jobs a request queued are written to Redis before it ends.
             flush = getattr(getattr(request.app.state, "container", None), "tasks", None)
             if flush is not None and hasattr(flush, "flush"):

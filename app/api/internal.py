@@ -34,8 +34,13 @@ Scheduler = Depends(require_scheduler)
 
 @router.post("/tick", dependencies=[Scheduler])
 async def tick(container: ContainerDep) -> dict[str, Any]:
-    """Claim the periodic jobs that are due. The caller runs each with ``/run/{name}``."""
-    return {"due": await claim_due(container)}
+    """Claim the periodic jobs that are due. The caller runs each with ``/run/{name}``.
+
+    While nobody is using the site nothing is claimed and ``active`` is false: the
+    caller then skips the run, and due jobs wait for the next tick with visitors."""
+    if container.settings.scheduler_requires_visitors and not await container.activity.is_active():
+        return {"due": [], "active": False}
+    return {"due": await claim_due(container), "active": True}
 
 
 @router.post("/run/{name}", dependencies=[Scheduler])

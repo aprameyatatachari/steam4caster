@@ -7,11 +7,37 @@
  * queue of per-game work in short calls until it is empty. All the work happens on
  * the backend; the Worker only makes HTTP calls.
  *
- * Settings: API_URL (wrangler.toml) and the CRON_SECRET secret (`wrangler secret put`).
+ * It only does this while someone is using the site. Every visitor request refreshes
+ * a Redis key that expires 20 minutes later; with nobody around the Worker skips the
+ * run, so an idle site costs no backend CPU at all. The Worker reads that key from
+ * Upstash's REST API itself and never wakes the backend just to ask; without the
+ * Upstash settings it asks `/tick`, which answers `active: false` when idle.
+ *
+ * Settings: API_URL (wrangler.toml), and the secrets CRON_SECRET,
+ * UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (`wrangler secret put`).
  */
 
 /** Drain calls per trigger. Each starts at most 20 s of work on the backend. */
 const MAX_DRAINS = 12;
+
+/** Refreshed by every visitor request; see app/core/activity.py. */
+const ACTIVITY_KEY = "activity:last_seen";
+
+/** true or false from Upstash, or null when it cannot tell (then the backend decides). */
+async function siteInUse(env) {
+  if (!env.UPSTASH_REDIS_REST_URL || !env.UPSTASH_REDIS_REST_TOKEN) return null;
+  try {
+    const url = `${env.UPSTASH_REDIS_REST_URL.replace(/\/$/, "")}/exists/${ACTIVITY_KEY}`;
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${env.UPSTASH_REDIS_REST_TOKEN}` },
+    });
+    if (!response.ok) return null;
+    const { result } = await response.json();
+    return result === 1;
+  } catch {
+    return null;
+  }
+}
 
 async function call(env, path) {
   const response = await fetch(`${env.API_URL.replace(/\/$/, "")}/internal/jobs${path}`, {
@@ -24,8 +50,16 @@ async function call(env, path) {
 }
 
 async function runOnce(env) {
+  if ((await siteInUse(env)) === false) {
+    console.log(JSON.stringify({ skipped: "nobody on the site" }));
+    return;
+  }
   const log = [];
-  const { due = [] } = await call(env, "/tick");
+  const { due = [], active = true } = await call(env, "/tick");
+  if (!active) {
+    console.log(JSON.stringify({ skipped: "nobody on the site (backend)" }));
+    return;
+  }
   // The outbox goes last (below) so alerts raised by this run are delivered in this run.
   for (const name of due.filter((n) => n !== "dispatch_outbox")) {
     try {
