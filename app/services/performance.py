@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.container import Container
+from app.core.logging import get_logger
 from app.core.timeutil import utcnow
 from app.forecasting.buckets import BUCKET_NAMES, bucket_for
 from app.forecasting.evaluation.metrics import (
@@ -25,10 +26,27 @@ from app.forecasting.evaluation.metrics import (
     tier_report,
 )
 from app.forecasting.types import HORIZONS
-from app.models import Forecast, ModelVersion, PriceObservation, Recommendation
+from app.models import (
+    Forecast,
+    Game,
+    IngestionWatermark,
+    ModelVersion,
+    PriceObservation,
+    Recommendation,
+    Shop,
+)
 from app.models.enums import ModelStatus
+from app.providers.pricing.base import ProviderError
+
+logger = get_logger(__name__)
 
 MAX_EVALUATION_ROWS = 50_000
+# Provider calls one scoring run may spend re-reading history for uncovered series.
+MAX_HISTORY_REFRESHES = 50
+OUTCOME_COLUMNS = (
+    "actual_sale_7d", "actual_sale_30d", "actual_sale_90d", "actual_min_price_30d_minor",
+    "actual_max_discount_pct", "actual_min_price_minor", "evaluated_at",
+)  # fmt: skip
 
 
 def json_safe(value: Any) -> Any:
@@ -51,8 +69,21 @@ class PerformanceService:
 
     # --- outcome evaluation ---------------------------------------------------
 
-    async def evaluate_matured(self, *, now: datetime | None = None, limit: int = 2000) -> int:
-        """Fill outcome fields for forecasts whose horizons have expired."""
+    async def evaluate_matured(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 2000,
+        refresh_history: bool = True,
+        max_refreshes: int = MAX_HISTORY_REFRESHES,
+    ) -> int:
+        """Fill outcome fields for forecasts whose horizons have expired.
+
+        A window is only scored once the series' price history is known to be complete
+        past its end. Without that, "no discounted observation" would mean "we did not
+        look", and every gap in collection would be scored as a missed sale. When
+        ``refresh_history`` is set, uncovered series are re-read from the provider first.
+        """
         now = now or utcnow()
         shortest = now - timedelta(days=min(HORIZONS))
         forecasts = list(
@@ -63,14 +94,89 @@ class PerformanceService:
                 .limit(limit)
             )
         )
+        coverage = await self._coverage(forecasts)
+        if refresh_history:
+            stale = self._uncovered_series(forecasts, coverage, now)
+            if stale:
+                await self._refresh_history(stale[:max_refreshes])
+                coverage = await self._coverage(forecasts)
         updated = 0
         for forecast in forecasts:
-            if await self._evaluate(forecast, now):
+            key = (forecast.game_id, forecast.shop_id, forecast.country)
+            if await self._evaluate(forecast, now, coverage.get(key)):
                 updated += 1
         await self.session.commit()
         return updated
 
-    async def _evaluate(self, forecast: Forecast, now: datetime) -> bool:
+    async def reset_outcomes(self) -> int:
+        """Clear every stored outcome so they can be recomputed under the current rules.
+        Predictions are untouched; outcomes are a pure function of stored observations."""
+        rows = list(await self.session.scalars(select(Forecast)))
+        for f in rows:
+            for column in OUTCOME_COLUMNS:
+                setattr(f, column, None)
+            f.evaluation_complete = False
+        await self.session.commit()
+        return len(rows)
+
+    async def _coverage(
+        self, forecasts: list[Forecast]
+    ) -> dict[tuple[uuid.UUID, int, str], datetime | None]:
+        keys = {(f.game_id, f.shop_id, f.country) for f in forecasts}
+        if not keys:
+            return {}
+        rows = await self.session.scalars(
+            select(IngestionWatermark).where(IngestionWatermark.game_id.in_({k[0] for k in keys}))
+        )
+        found = {(w.game_id, w.shop_id, w.country): w.covered_until for w in rows}
+        return {k: found.get(k) for k in keys}
+
+    @staticmethod
+    def _uncovered_series(
+        forecasts: list[Forecast],
+        coverage: dict[tuple[uuid.UUID, int, str], datetime | None],
+        now: datetime,
+    ) -> list[tuple[uuid.UUID, int, str]]:
+        """Series with a closed, unscored window that stored history does not reach."""
+        stale: dict[tuple[uuid.UUID, int, str], None] = {}
+        for f in forecasts:
+            if f.currently_on_sale:
+                continue
+            key = (f.game_id, f.shop_id, f.country)
+            covered = coverage.get(key)
+            for horizon in HORIZONS:
+                end = f.cutoff_at + timedelta(days=horizon)
+                if (
+                    end <= now
+                    and getattr(f, f"actual_sale_{horizon}d") is None
+                    and (covered is None or covered < end)
+                ):
+                    stale[key] = None
+                    break
+        return list(stale)
+
+    async def _refresh_history(self, series: list[tuple[uuid.UUID, int, str]]) -> None:
+        """Best effort: one failing series never blocks scoring of the rest."""
+        from app.services.prices import PriceService
+
+        prices = PriceService(self.session, self.container)
+        for game_id, shop_id, country in series:
+            game = await self.session.get(Game, game_id)
+            shop = await self.session.get(Shop, shop_id)
+            if game is None or shop is None:
+                continue
+            try:
+                await prices.ingest_history(game, shop, country)
+            except ProviderError as exc:
+                await self.session.rollback()
+                logger.warning(
+                    "history refresh for scoring failed",
+                    extra={"code": exc.code, "country": country},
+                )
+
+    async def _evaluate(
+        self, forecast: Forecast, now: datetime, covered_until: datetime | None
+    ) -> bool:
         end = forecast.cutoff_at + timedelta(days=max(HORIZONS))
         rows = (
             await self.session.execute(
@@ -91,10 +197,21 @@ class PerformanceService:
             )
         ).all()
         changed = False
+        scored_all = True
         for horizon in HORIZONS:
             column = f"actual_sale_{horizon}d"
             horizon_end = forecast.cutoff_at + timedelta(days=horizon)
-            if getattr(forecast, column) is not None or horizon_end > now:
+            if getattr(forecast, column) is not None:
+                continue
+            if horizon_end > now:
+                scored_all = False
+                continue
+            # A running sale makes the outcome certain; otherwise the history must be
+            # known to be complete past the window, or the window waits.
+            if not forecast.currently_on_sale and (
+                covered_until is None or covered_until < horizon_end
+            ):
+                scored_all = False
                 continue
             # "Discounted at any point inside the horizon": a sale already running at
             # the cutoff counts, as does any discounted observation inside the window.
@@ -108,7 +225,7 @@ class PerformanceService:
                 if forecast.current_price_minor is not None:
                     inside.append(forecast.current_price_minor)
                 forecast.actual_min_price_30d_minor = min(inside) if inside else None
-        if end <= now and not forecast.evaluation_complete:
+        if end <= now and scored_all and not forecast.evaluation_complete:
             new_sales = [r for r in rows if r.discount_pct > 0]
             forecast.actual_max_discount_pct = (
                 max(r.discount_pct for r in new_sales) if new_sales else None
@@ -125,18 +242,40 @@ class PerformanceService:
 
     # --- reporting ------------------------------------------------------------
 
-    async def _evaluated(self, model_version: str | None) -> list[Forecast]:
+    async def _evaluated(self, model_version: str | None) -> tuple[list[Forecast], int]:
+        """Scored forecasts, one per series per day, and how many repeats were dropped.
+
+        A game's page can be forecast several times a day. Those forecasts share almost
+        all their information and their outcome, so counting each one would inflate the
+        sample and weight busy games over quiet ones. The first forecast of the day is kept.
+        """
         stmt = select(Forecast).where(Forecast.actual_sale_7d.is_not(None))
         if model_version:
             stmt = stmt.where(Forecast.model_version == model_version)
-        stmt = stmt.order_by(Forecast.cutoff_at.desc()).limit(MAX_EVALUATION_ROWS)
-        return list(await self.session.scalars(stmt))
+        stmt = stmt.order_by(Forecast.cutoff_at).limit(MAX_EVALUATION_ROWS)
+        kept: dict[tuple[Any, ...], Forecast] = {}
+        repeats = 0
+        for f in await self.session.scalars(stmt):
+            key = (f.game_id, f.shop_id, f.country, f.cutoff_at.date())
+            if key in kept:
+                repeats += 1
+            else:
+                kept[key] = f
+        return list(kept.values()), repeats
 
     @staticmethod
     def _pairs(forecasts: list[Forecast], horizon: int) -> tuple[list[float], list[float]]:
+        """(outcome, stated probability) pairs for the sale-probability metrics.
+
+        Forecasts made while a sale was already running are left out: their "chance of a
+        discount" is 1.0 by construction and always comes true, which would pad every
+        score with free hits. The trained model never sees those rows either.
+        """
         y: list[float] = []
         p: list[float] = []
         for f in forecasts:
+            if f.currently_on_sale:
+                continue
             actual = getattr(f, f"actual_sale_{horizon}d")
             if actual is not None:
                 y.append(float(actual))
@@ -144,7 +283,7 @@ class PerformanceService:
         return y, p
 
     async def by_horizon(self, model_version: str | None = None) -> dict[str, Any]:
-        forecasts = await self._evaluated(model_version)
+        forecasts, _ = await self._evaluated(model_version)
         threshold = self.container.policy_config.wait_min_probability
         return json_safe(
             {
@@ -159,7 +298,8 @@ class PerformanceService:
     async def calibration(
         self, horizon: int, model_version: str | None = None, bins: int = 10
     ) -> dict[str, Any]:
-        y, p = self._pairs(await self._evaluated(model_version), horizon)
+        forecasts, _ = await self._evaluated(model_version)
+        y, p = self._pairs(forecasts, horizon)
         return json_safe(
             {
                 "model_version": model_version,
@@ -169,9 +309,37 @@ class PerformanceService:
             }
         )
 
-    async def summary(self, model_version: str | None = None) -> dict[str, Any]:
-        forecasts = await self._evaluated(model_version)
-        total = int(await self.session.scalar(select(func.count()).select_from(Forecast)) or 0)
+    async def summary(
+        self, model_version: str | None = None, *, now: datetime | None = None
+    ) -> dict[str, Any]:
+        now = now or utcnow()
+        everything, all_repeats = await self._evaluated(None)
+        forecasts, repeats = (
+            await self._evaluated(model_version) if model_version else (everything, all_repeats)
+        )
+
+        def count(*conditions: Any) -> Any:
+            stmt = select(func.count()).select_from(Forecast).where(*conditions)
+            if model_version:
+                stmt = stmt.where(Forecast.model_version == model_version)
+            return stmt
+
+        total = int(await self.session.scalar(count()) or 0)
+        awaiting = int(
+            await self.session.scalar(
+                count(
+                    Forecast.actual_sale_7d.is_(None),
+                    Forecast.cutoff_at <= now - timedelta(days=min(HORIZONS)),
+                )
+            )
+            or 0
+        )
+        on_sale = sum(1 for f in forecasts if f.currently_on_sale)
+        versions: dict[tuple[str, str], int] = {}
+        for f in everything:
+            if not f.currently_on_sale:
+                key = (f.model_version, f.method)
+                versions[key] = versions.get(key, 0) + 1
         threshold = self.container.policy_config.wait_min_probability
         by_method: dict[str, Any] = {}
         for method in sorted({f.method for f in forecasts}):
@@ -213,7 +381,17 @@ class PerformanceService:
             {
                 "model_version": model_version,
                 "forecasts_total": total,
-                "forecasts_evaluated": len(forecasts),
+                "forecasts_evaluated": len(forecasts) - on_sale,
+                "scoring": {
+                    "scored": len(forecasts) - on_sale,
+                    "excluded_on_sale": on_sale,
+                    "excluded_repeats": repeats,
+                    "awaiting_price_data": awaiting,
+                },
+                "versions": [
+                    {"model_version": v, "method": m, "scored": n}
+                    for (v, m), n in sorted(versions.items(), key=lambda item: -item[1])
+                ],
                 "sale_probability": {
                     str(h): binary_report(*self._pairs(forecasts, h), threshold) for h in HORIZONS
                 },

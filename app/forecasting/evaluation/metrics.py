@@ -29,10 +29,23 @@ def log_loss(y_true: ArrayLike, y_prob: ArrayLike) -> float:
     return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
 
 
+def wilson_interval(successes: float, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for a binomial rate. Stays inside [0, 1] and is honest
+    about small samples, where the plain normal interval is not."""
+    if n == 0:
+        return 0.0, 1.0
+    rate = successes / n
+    denom = 1 + z**2 / n
+    centre = (rate + z**2 / (2 * n)) / denom
+    half = z * np.sqrt(rate * (1 - rate) / n + z**2 / (4 * n**2)) / denom
+    return float(max(0.0, centre - half)), float(min(1.0, centre + half))
+
+
 def calibration_bins(
     y_true: ArrayLike, y_prob: ArrayLike, n_bins: int = 10
 ) -> list[dict[str, float | int]]:
-    """Equal-width reliability bins. Empty bins are omitted."""
+    """Equal-width reliability bins. Empty bins are omitted. Each bin carries a 95%
+    interval for its observed rate, so a bin of five forecasts is not read as a verdict."""
     y, p = _arrays(y_true, y_prob)
     indices = np.minimum((p * n_bins).astype(int), n_bins - 1)
     bins: list[dict[str, float | int]] = []
@@ -41,6 +54,7 @@ def calibration_bins(
         count = int(mask.sum())
         if count == 0:
             continue
+        low, high = wilson_interval(float(y[mask].sum()), count)
         bins.append(
             {
                 "bin_lower": b / n_bins,
@@ -48,6 +62,8 @@ def calibration_bins(
                 "count": count,
                 "mean_predicted": float(p[mask].mean()),
                 "observed_rate": float(y[mask].mean()),
+                "observed_low": low,
+                "observed_high": high,
             }
         )
     return bins

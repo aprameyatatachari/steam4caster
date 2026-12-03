@@ -34,6 +34,12 @@ class CalibrationBin(ApiModel):
     count: int
     mean_predicted: float
     observed_rate: float
+    observed_low: float | None = Field(
+        default=None, description="Lower end of the 95% interval for the observed rate."
+    )
+    observed_high: float | None = Field(
+        default=None, description="Upper end of the 95% interval for the observed rate."
+    )
 
 
 class CalibrationOut(ApiModel):
@@ -43,10 +49,31 @@ class CalibrationOut(ApiModel):
     bins: list[CalibrationBin]
 
 
+class ScoringCounts(ApiModel):
+    scored: int = Field(description="Forecasts with at least one scored window, after exclusions.")
+    excluded_on_sale: int = Field(
+        description="Made while a sale was already running: certain, so not scored as odds."
+    )
+    excluded_repeats: int = Field(
+        description="Further forecasts of the same game on the same day; only the first counts."
+    )
+    awaiting_price_data: int = Field(
+        description="Window has closed but price history does not cover it yet."
+    )
+
+
+class VersionCount(ApiModel):
+    model_version: str
+    method: str
+    scored: int
+
+
 class PerformanceSummary(ApiModel):
     model_version: str | None
     forecasts_total: int
     forecasts_evaluated: int
+    scoring: ScoringCounts
+    versions: list[VersionCount]
     sale_probability: dict[str, dict[str, Any]]
     by_method: dict[str, dict[str, Any]]
     discount_tier: dict[str, Any]

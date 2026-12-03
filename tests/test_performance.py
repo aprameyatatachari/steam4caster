@@ -9,7 +9,8 @@ from sqlalchemy import select
 
 from app.core.container import Container
 from app.core.timeutil import utcnow
-from app.models import Forecast
+from app.forecasting.evaluation.metrics import wilson_interval
+from app.models import Forecast, IngestionWatermark
 from app.services.catalog import CatalogService
 from app.services.forecasts import ForecastService
 from app.services.performance import PerformanceService, json_safe
@@ -109,17 +110,28 @@ async def test_performance_endpoints(
     async with container.db.session() as session:
         await PerformanceService(session, container).evaluate_matured()
 
+    on_sale = sum(1 for f in forecasts if f.currently_on_sale)
+    assert on_sale >= 1  # the fixture includes forecasts made during a running sale
+    scored = 8 - on_sale
+
     summary = (await client.get("/api/v1/model-performance/summary", headers=auth)).json()
-    assert summary["forecasts_total"] == 8 and summary["forecasts_evaluated"] == 8
+    assert summary["forecasts_total"] == 8 and summary["forecasts_evaluated"] == scored
+    assert summary["scoring"] == {
+        "scored": scored, "excluded_on_sale": on_sale, "excluded_repeats": 0,
+        "awaiting_price_data": 0,
+    }  # fmt: skip
+    assert summary["versions"] == [
+        {"model_version": "baseline-1", "method": "BASELINE", "scored": scored}
+    ]
     seven = summary["sale_probability"]["7"]
-    assert seven["n"] == 8 and 0 <= seven["brier"] <= 1 and seven["log_loss"] >= 0
+    assert seven["n"] == scored and 0 <= seven["brier"] <= 1 and seven["log_loss"] >= 0
     assert set(summary["by_method"]) == {"BASELINE"}
     assert summary["recommendation_policy"]["overall"]["n"] >= 5
     assert "do not guarantee" in summary["disclaimer"]
 
     by_horizon = (await client.get("/api/v1/model-performance/by-horizon", headers=auth)).json()
     counts = {h["horizon_days"]: h["n"] for h in by_horizon["horizons"]}
-    assert counts[7] == 8 and counts[7] >= counts[30] >= counts[90] >= 1
+    assert counts[7] == scored and counts[7] >= counts[30] >= counts[90] >= 1
 
     calibration = (
         await client.get(
@@ -127,9 +139,13 @@ async def test_performance_endpoints(
             headers=auth,
         )
     ).json()  # fmt: skip
-    assert calibration["n"] == 8 and sum(b["count"] for b in calibration["bins"]) == 8
+    assert calibration["n"] == scored
+    assert sum(b["count"] for b in calibration["bins"]) == scored
     for b in calibration["bins"]:
         assert b["bin_lower"] <= b["mean_predicted"] <= b["bin_upper"]
+        assert b["observed_low"] <= b["observed_rate"] <= b["observed_high"]
+    # Forecasts made during a sale (stated 100%, always true) are not in the chart.
+    assert all(b["mean_predicted"] < 0.99 for b in calibration["bins"])
     bad = await client.get(
         "/api/v1/model-performance/calibration", params={"horizon_days": 14}, headers=auth
     )
@@ -164,6 +180,71 @@ async def test_performance_endpoints(
     ).json()  # fmt: skip
     assert len(rest["items"]) == 5 and rest["next_cursor"] is None
     assert not {f["id"] for f in rest["items"]} & {f["id"] for f in history["items"]}
+
+
+async def test_windows_wait_until_price_history_covers_them(container: Container) -> None:
+    """A gap in price collection must not be scored as "no sale happened"."""
+    (forecast,) = await seed_forecasts(container, (40,))
+    async with container.db.session() as session:
+        mark = (await session.scalars(select(IngestionWatermark))).one()
+        mark.covered_until = forecast.cutoff_at + timedelta(days=3)  # history stops early
+        await session.commit()
+        service = PerformanceService(session, container)
+
+        await service.evaluate_matured(refresh_history=False)
+        row = await session.get(Forecast, forecast.id)
+        assert row is not None
+        await session.refresh(row)
+        assert row.actual_sale_7d is None and row.actual_sale_30d is None
+        assert not row.evaluation_complete
+        summary = await service.summary()
+        assert summary["scoring"]["awaiting_price_data"] == 1
+        assert summary["forecasts_evaluated"] == 0
+
+        # Scoring re-reads the uncovered series, then the windows can be marked.
+        await service.evaluate_matured()
+        await session.refresh(row)
+        assert row.actual_sale_7d is not None and row.actual_sale_30d is not None
+        assert (await service.summary())["scoring"]["awaiting_price_data"] == 0
+
+
+async def test_repeat_forecasts_on_one_day_count_once(container: Container) -> None:
+    forecasts = await seed_forecasts(container, (40, 40))
+    assert forecasts[0].cutoff_at.date() == forecasts[1].cutoff_at.date()
+    async with container.db.session() as session:
+        service = PerformanceService(session, container)
+        await service.evaluate_matured()
+        summary = await service.summary()
+        assert summary["forecasts_total"] == 2
+        assert summary["scoring"]["excluded_repeats"] == 1
+        assert summary["sale_probability"]["7"]["n"] == 1
+
+
+async def test_rescore_recomputes_outcomes(container: Container) -> None:
+    from app.tasks import jobs
+
+    (forecast,) = await seed_forecasts(container, (40,))
+    async with container.db.session() as session:
+        await PerformanceService(session, container).evaluate_matured()
+        row = await session.get(Forecast, forecast.id)
+        assert row is not None
+        truth = row.actual_sale_30d
+        row.actual_sale_30d = not truth  # an outcome stored under older, wrong rules
+        await session.commit()
+
+    result = await jobs.evaluate_outcomes(container, rescore=True)
+    assert result["cleared"] == 1 and result["evaluated"] == 1
+    async with container.db.session() as session:
+        row = await session.get(Forecast, forecast.id)
+        assert row is not None and row.actual_sale_30d == truth
+
+
+def test_wilson_interval_is_wide_for_small_samples() -> None:
+    low, high = wilson_interval(0, 5)
+    assert low == 0.0 and 0.4 < high < 0.5  # 0 of 5 is still consistent with ~40%
+    low, high = wilson_interval(500, 1000)
+    assert 0.46 < low < 0.5 < high < 0.54
+    assert wilson_interval(0, 0) == (0.0, 1.0)
 
 
 def test_json_safe_removes_non_finite_numbers() -> None:

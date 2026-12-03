@@ -416,11 +416,15 @@ def forecast(
 
 
 @app.command("evaluate-outcomes")
-def evaluate_outcomes() -> None:
+def evaluate_outcomes(
+    rescore: Annotated[
+        bool, typer.Option(help="Clear and recompute every stored outcome under current rules.")
+    ] = False,
+) -> None:
     """Fill in outcomes for forecasts whose horizons have expired."""
     from app.tasks import jobs
 
-    _print(_run(jobs.evaluate_outcomes))
+    _print(_run(lambda container: jobs.evaluate_outcomes(container, rescore=rescore)))
 
 
 @app.command("dispatch-outbox")

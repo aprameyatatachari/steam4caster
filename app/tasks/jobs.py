@@ -165,9 +165,16 @@ async def reconcile_metadata(
         return {"candidates": len(games), "refreshed": refreshed}
 
 
-async def evaluate_outcomes(container: Container) -> dict[str, Any]:
+async def evaluate_outcomes(container: Container, *, rescore: bool = False) -> dict[str, Any]:
+    """Score matured forecasts. ``rescore`` first clears every stored outcome so they are
+    all recomputed under the current rules (safe: outcomes derive from stored prices)."""
     async with container.db.session() as session:
-        return {"evaluated": await PerformanceService(session, container).evaluate_matured()}
+        service = PerformanceService(session, container)
+        cleared = await service.reset_outcomes() if rescore else 0
+        evaluated = await service.evaluate_matured(
+            limit=50_000 if rescore else 2000, max_refreshes=500 if rescore else 50
+        )
+        return {"evaluated": evaluated, "cleared": cleared}
 
 
 async def warm_showcase(container: Container, country: str = "IN") -> dict[str, Any]:

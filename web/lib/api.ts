@@ -275,11 +275,24 @@ export type CalibrationBin = {
   count: number;
   mean_predicted: number;
   observed_rate: number;
+  /** 95% interval for the observed rate. Absent in older responses and demo data. */
+  observed_low?: number | null;
+  observed_high?: number | null;
 };
 export type Calibration = { horizon_days: number; n: number; bins: CalibrationBin[] };
+export type ScoringCounts = {
+  scored: number;
+  excluded_on_sale: number;
+  excluded_repeats: number;
+  awaiting_price_data: number;
+};
+export type VersionCount = { model_version: string; method: string; scored: number };
 export type PerformanceSummary = {
+  model_version: string | null;
   forecasts_total: number;
   forecasts_evaluated: number;
+  scoring: ScoringCounts;
+  versions: VersionCount[];
   sale_probability: Record<string, HorizonMetrics>;
   by_method: Record<string, Record<string, HorizonMetrics>>;
   discount_tier: Record<string, unknown>;
@@ -514,9 +527,13 @@ export const api = {
     request<Snapshot>(`/public/games/${id}/snapshot`, { query: { country, max_wait_days: maxWaitDays }, auth: false }),
   publicCalibration: () => request<Calibration>("/public/calibration", { query: { horizon_days: 30 }, auth: false }),
 
-  performanceSummary: () => request<PerformanceSummary>("/model-performance/summary"),
-  calibration: (horizonDays: number) =>
-    request<Calibration>("/model-performance/calibration", { query: { horizon_days: horizonDays, bins: 10 } }),
-  byHorizon: () => request<{ horizons: HorizonMetrics[] }>("/model-performance/by-horizon"),
+  performanceSummary: (modelVersion?: string | null) =>
+    request<PerformanceSummary>("/model-performance/summary", { query: { model_version: modelVersion } }),
+  calibration: (horizonDays: number, modelVersion?: string | null) =>
+    request<Calibration>("/model-performance/calibration", {
+      query: { horizon_days: horizonDays, bins: 10, model_version: modelVersion },
+    }),
+  byHorizon: (modelVersion?: string | null) =>
+    request<{ horizons: HorizonMetrics[] }>("/model-performance/by-horizon", { query: { model_version: modelVersion } }),
   activeModel: () => request<ActiveModel>("/model-versions/active"),
 };

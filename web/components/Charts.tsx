@@ -235,14 +235,31 @@ export function CalibrationChart({ bins }: { bins: CalibrationBin[] }) {
               key={i}
               tabIndex={0}
               role="button"
-              aria-label={`Forecasts near ${pct(b.mean_predicted)}: a sale happened ${pct(b.observed_rate)} of the time, ${b.count} forecasts`}
+              aria-label={`Forecasts near ${pct(b.mean_predicted)}: a sale happened ${pct(b.observed_rate)} of the time, ${b.count} forecasts${
+                b.observed_low != null && b.observed_high != null ? `, plausible range ${pct(b.observed_low)} to ${pct(b.observed_high)}` : ""
+              }`}
               onMouseEnter={() => setActive(i)}
               onMouseLeave={() => setActive(null)}
               onFocus={() => setActive(i)}
               onBlur={() => setActive(null)}
               style={{ outline: "none", cursor: "pointer" }}
             >
-              <line x1={px(b.mean_predicted)} x2={px(b.mean_predicted)} y1={py(b.mean_predicted)} y2={py(b.observed_rate)} stroke="var(--ink)" strokeWidth={0.3} />
+              {b.observed_low != null && b.observed_high != null ? (
+                <g data-interval>
+                  <rect
+                    x={px(b.mean_predicted) - 0.9}
+                    y={py(b.observed_high)}
+                    width={1.8}
+                    height={Math.max(0.3, py(b.observed_low) - py(b.observed_high))}
+                    fill="var(--pen)"
+                    opacity={0.18}
+                  />
+                  <line x1={px(b.mean_predicted) - 1.2} x2={px(b.mean_predicted) + 1.2} y1={py(b.observed_high)} y2={py(b.observed_high)} stroke="var(--pen)" strokeWidth={0.3} />
+                  <line x1={px(b.mean_predicted) - 1.2} x2={px(b.mean_predicted) + 1.2} y1={py(b.observed_low)} y2={py(b.observed_low)} stroke="var(--pen)" strokeWidth={0.3} />
+                </g>
+              ) : (
+                <line x1={px(b.mean_predicted)} x2={px(b.mean_predicted)} y1={py(b.mean_predicted)} y2={py(b.observed_rate)} stroke="var(--ink)" strokeWidth={0.3} />
+              )}
               <rect x={px(b.mean_predicted) - 4} y={py(b.observed_rate) - 4} width={8} height={8} fill="transparent" />
               <rect
                 data-bin
@@ -261,8 +278,14 @@ export function CalibrationChart({ bins }: { bins: CalibrationBin[] }) {
       </svg>
       <p className="data" style={{ marginTop: "0.5rem", minHeight: "2.6em" }} aria-live="polite">
         {bin
-          ? `Forecast ≈ ${pct(bin.mean_predicted)} · sale happened ${pct(bin.observed_rate)} · ${bin.count} forecasts`
-          : "Across: what was forecast · Up: what happened · Blue diagonal: perfect calibration · Hover a square"}
+          ? `Forecast ≈ ${pct(bin.mean_predicted)} · sale happened ${pct(bin.observed_rate)} · ${bin.count} forecasts${
+              bin.observed_low != null && bin.observed_high != null
+                ? ` · plausible ${pct(bin.observed_low)}–${pct(bin.observed_high)}`
+                : ""
+            }`
+          : bins.some((b) => b.observed_low != null)
+            ? "Across: what was forecast · Up: what happened · Blue diagonal: perfect · Bars: 95% range, a bar crossing the diagonal is consistent with it"
+            : "Across: what was forecast · Up: what happened · Blue diagonal: perfect calibration · Hover a square"}
       </p>
     </div>
   );

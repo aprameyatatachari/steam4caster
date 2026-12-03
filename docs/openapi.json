@@ -1354,6 +1354,136 @@
         }
       }
     },
+    "/api/v1/games/{game_id}/prices/refresh": {
+      "post": {
+        "tags": [
+          "games"
+        ],
+        "summary": "Re-read the current price from the provider now",
+        "description": "Bypasses the cache unless the price was checked in the last minute.",
+        "operationId": "refresh_price_api_v1_games__game_id__prices_refresh_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Game Id"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z]{2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "ISO 3166-1 alpha-2 country. Defaults to the user's country.",
+              "title": "Country"
+            },
+            "description": "ISO 3166-1 alpha-2 country. Defaults to the user's country."
+          },
+          {
+            "name": "shop",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Shop slug. Only `steam` is supported.",
+              "default": "steam",
+              "title": "Shop"
+            },
+            "description": "Shop slug. Only `steam` is supported."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/games/{game_id}/history": {
       "get": {
         "tags": [
@@ -2323,6 +2453,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WishlistImportOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/watchlist/refresh-prices": {
+      "post": {
+        "tags": [
+          "watchlist"
+        ],
+        "summary": "Re-read current prices for the whole watchlist now",
+        "description": "Queries the price provider directly (bypassing the cache) in one batched call per region. Games checked in the last minute are skipped. Games whose price changed get a new forecast and an alert check shortly after.",
+        "operationId": "refresh_prices_api_v1_watchlist_refresh_prices_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistRefreshOut"
                 }
               }
             }
@@ -4591,6 +4808,30 @@
           "observed_rate": {
             "type": "number",
             "title": "Observed Rate"
+          },
+          "observed_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Low",
+            "description": "Lower end of the 95% interval for the observed rate."
+          },
+          "observed_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed High",
+            "description": "Upper end of the 95% interval for the observed rate."
           }
         },
         "type": "object",
@@ -6233,6 +6474,16 @@
             "type": "integer",
             "title": "Forecasts Evaluated"
           },
+          "scoring": {
+            "$ref": "#/components/schemas/ScoringCounts"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/VersionCount"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
           "sale_probability": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -6269,6 +6520,8 @@
           "model_version",
           "forecasts_total",
           "forecasts_evaluated",
+          "scoring",
+          "versions",
           "sale_probability",
           "by_method",
           "discount_tier",
@@ -7126,6 +7379,38 @@
         ],
         "title": "SaleEventOut"
       },
+      "ScoringCounts": {
+        "properties": {
+          "scored": {
+            "type": "integer",
+            "title": "Scored",
+            "description": "Forecasts with at least one scored window, after exclusions."
+          },
+          "excluded_on_sale": {
+            "type": "integer",
+            "title": "Excluded On Sale",
+            "description": "Made while a sale was already running: certain, so not scored as odds."
+          },
+          "excluded_repeats": {
+            "type": "integer",
+            "title": "Excluded Repeats",
+            "description": "Further forecasts of the same game on the same day; only the first counts."
+          },
+          "awaiting_price_data": {
+            "type": "integer",
+            "title": "Awaiting Price Data",
+            "description": "Window has closed but price history does not cover it yet."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scored",
+          "excluded_on_sale",
+          "excluded_repeats",
+          "awaiting_price_data"
+        ],
+        "title": "ScoringCounts"
+      },
       "SmsConfirmRequest": {
         "properties": {
           "code": {
@@ -7356,6 +7641,29 @@
           "token"
         ],
         "title": "VerifyEmailRequest"
+      },
+      "VersionCount": {
+        "properties": {
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "scored": {
+            "type": "integer",
+            "title": "Scored"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_version",
+          "method",
+          "scored"
+        ],
+        "title": "VersionCount"
       },
       "WatchlistCreate": {
         "properties": {
@@ -7606,6 +7914,51 @@
         ],
         "title": "WatchlistEntryOut"
       },
+      "WatchlistRefreshOut": {
+        "properties": {
+          "entries": {
+            "type": "integer",
+            "title": "Entries"
+          },
+          "checked": {
+            "type": "integer",
+            "title": "Checked",
+            "description": "Games whose price was read from the provider now."
+          },
+          "recently_checked": {
+            "type": "integer",
+            "title": "Recently Checked",
+            "description": "Games skipped because their price was checked moments ago."
+          },
+          "changed": {
+            "type": "integer",
+            "title": "Changed",
+            "description": "Games whose price changed; their forecasts update next."
+          },
+          "failed_regions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failed Regions"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries",
+          "checked",
+          "recently_checked",
+          "changed",
+          "failed_regions",
+          "checked_at"
+        ],
+        "title": "WatchlistRefreshOut"
+      },
       "WatchlistSummary": {
         "properties": {
           "entries": {
@@ -7789,6 +8142,12 @@
             "type": "integer",
             "title": "Failed",
             "description": "Items skipped because the price provider errored."
+          },
+          "postponed": {
+            "type": "integer",
+            "title": "Postponed",
+            "description": "Items not looked up because the price provider is limiting requests; importing again in a minute adds them.",
+            "default": 0
           },
           "skipped_over_limit": {
             "type": "integer",
