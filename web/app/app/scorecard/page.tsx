@@ -20,8 +20,12 @@ const HORIZONS = [7, 30, 90];
 // chart says more about luck than about the model.
 const MIN_RELIABLE = 100;
 
-function versionLabel(v: VersionCount): string {
-  return v.method === "BASELINE" ? `Rule baseline (${v.model_version})` : `Trained model ${v.model_version}`;
+function versionLabel(v: VersionCount, activeVersion: string | null): string {
+  if (v.method === "BASELINE") return "Rule baseline";
+  // "lgbm-20261009135352" -> "Model of Oct 9": the date is what tells versions apart.
+  const stamp = /(\d{4})(\d{2})(\d{2})\d*$/.exec(v.model_version);
+  const when = stamp ? date(`${stamp[1]}-${stamp[2]}-${stamp[3]}`) : v.model_version;
+  return `${v.model_version === activeVersion ? "Current model" : "Model"} · ${when}`;
 }
 
 export default function ScorecardPage() {
@@ -103,13 +107,19 @@ export default function ScorecardPage() {
       {versions.length > 0 ? (
         <div className="stack" style={{ gap: "0.5rem" }}>
           <p className="data muted">Showing</p>
-          <div className="seg" role="group" aria-label="Which forecasts to score">
+          <div className="seg seg-wrap" role="group" aria-label="Which forecasts to score">
             <button type="button" aria-pressed={scope === null} onClick={() => setScope(null)}>
-              All sources
+              All sources · {versions.reduce((sum, v) => sum + v.scored, 0)}
             </button>
             {versions.map((v) => (
-              <button key={v.model_version} type="button" aria-pressed={scope === v.model_version} onClick={() => setScope(v.model_version)}>
-                {versionLabel(v)} · {v.scored}
+              <button
+                key={v.model_version}
+                type="button"
+                title={v.model_version}
+                aria-pressed={scope === v.model_version}
+                onClick={() => setScope(v.model_version)}
+              >
+                {versionLabel(v, active?.version ?? null)} · {v.scored}
               </button>
             ))}
           </div>

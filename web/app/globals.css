@@ -939,6 +939,25 @@ svg {
   color: var(--paper);
 }
 
+/* A segmented control with long labels: buttons keep their text width and wrap onto
+   new rows instead of shrinking into each other. */
+.seg.seg-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  border: 0;
+  /* Buttons overlap by their 1px border so neighbours share a single line. */
+  padding: 1px 0 0 1px;
+}
+
+.seg.seg-wrap button,
+.seg.seg-wrap button + button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border: 1px solid var(--ink);
+  margin: -1px 0 0 -1px;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
