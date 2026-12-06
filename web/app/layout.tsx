@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Archivo, Martian_Mono } from "next/font/google";
 import type { ReactNode } from "react";
+import { Analytics } from "@vercel/analytics/next";
 
 import { AuthProvider } from "@/lib/auth";
 
@@ -48,6 +49,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <div className="sheet-inner gridded">{children}</div>
           </div>
         </AuthProvider>
+        <Analytics />
       </body>
     </html>
   );
