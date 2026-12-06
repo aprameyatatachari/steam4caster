@@ -18,7 +18,7 @@ so there is no Celery worker or Beat here. Instead:
 
 - Background work (refresh a game's history, forecast it, check its alerts) is pushed
   onto a queue in Redis (`JOB_QUEUE=kv`).
-- Every 10 minutes a Cloudflare Worker cron calls the backend: `/tick` claims the
+- Every 30 minutes a Cloudflare Worker cron calls the backend: `/tick` claims the
   periodic jobs that are due (price refresh every 3 hours, backfill hourly, daily
   forecasts and scoring), `/run/{name}` runs each one, `/drain` works through the
   queue, and `/run/dispatch_outbox` delivers notifications last.
@@ -30,10 +30,10 @@ so there is no Celery worker or Beat here. Instead:
 - The calls carry `Authorization: Bearer <CRON_SECRET>`. Without `CRON_SECRET` the
   routes do not exist.
 - **Only while someone is on the site.** Every visitor request to the API refreshes the
-  Redis key `activity:last_seen`, which expires after 20 minutes
-  (`ACTIVITY_WINDOW_MINUTES`). With the key gone the Worker skips the run. It checks
+  Redis key `activity:last_seen`, which expires after 31 minutes
+  (`ACTIVITY_WINDOW_MINUTES`; keep it above the cron interval). With the key gone the Worker skips the run. It checks
   the key through Upstash's REST API, so an idle site never starts a function; the
-  first visitor after a quiet spell brings background work back within 10 minutes,
+  first visitor after a quiet spell brings background work back within 30 minutes,
   and daily jobs missed while idle run then. Health checks, docs, unknown paths and
   the scheduler's own calls do not count as visits. Set
   `SCHEDULER_REQUIRES_VISITORS=false` to run on every trigger again (needed if alerts
@@ -47,7 +47,7 @@ persistent disk; train locally and deploy the artifact if a model is ever activa
 and email (needs a verified sending domain; browser push works).
 
 **Alert timing:** a price change is noticed within about 3 hours (the refresh
-interval) and delivered within 10 minutes of that.
+interval) and delivered within 30 minutes of that.
 
 ## One-time setup
 
@@ -116,7 +116,7 @@ npx wrangler deploy
 `CRON_SECRET` must be the same value as in `.env.vercel`. The two Upstash values are on
 the database's page at upstash.com (REST API section). Without them the Worker still
 works, but asks the backend whether anyone is around, which starts a function every
-10 minutes. Watch runs with
+30 minutes. Watch runs with
 `npx wrangler tail`; each run logs which jobs were due and how much queued work was
 drained.
 

@@ -3,11 +3,12 @@ main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = false
 
-# Every 10 minutes. Price refresh, backfill and daily jobs are claimed by the backend
-# only when due; this just decides how quickly queued work and alerts move. A gap of
-# 10 minutes also lets the free Neon database sleep between runs.
+# Every 30 minutes. Price refresh, backfill and daily jobs are claimed by the backend
+# only when due; this just decides how quickly queued work and alerts move. A longer
+# gap means fewer function runs (Vercel active CPU) and lets the free Neon database
+# sleep between runs. Keep the backend's ACTIVITY_WINDOW_MINUTES above this interval.
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/30 * * * *"]
 
 [vars]
 # The backend's Vercel address. Replace before deploying.
